@@ -133,6 +133,8 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
               # number of hours we need to insert data into statistics.
               await self._insert_statistics(location, Aggregation.HOURLY)
               await self._insert_statistics(location, Aggregation.DAILY)
+              if getattr(location, "is_gas", False):
+                await self._insert_billing_period_statistics(location)
 
               # Fetch monthly information for entity value
               first_day_of_current_month = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -373,6 +375,72 @@ class SmartHubDataUpdateCoordinator(DataUpdateCoordinator):
           async_add_external_statistics(
             self.hass, return_metadata, return_statistics
           )
+
+
+    async def _insert_billing_period_statistics(self, location) -> None:
+        """Import monthly billing-period reads for meters without hourly/daily data.
+
+        Each billing period's usage is recorded as one value in the hour (and day)
+        just before the period's end, in a separate statistic, so the Energy
+        dashboard's monthly / yearly totals are right even without interval data.
+        """
+        tz = ZoneInfo(self.api.timezone)
+        stat_id = f"{DOMAIN}:smarthub_gas_billing_{self.account_id}_{location.id}"
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name=f"{location.provider} SmartHub Gas Billing Period Usage - {self.account_id} - {location.description}",
+            source=DOMAIN,
+            statistic_id=stat_id,
+            unit_class=VolumeConverter.UNIT_CLASS,
+            unit_of_measurement=UnitOfVolume.CENTUM_CUBIC_FEET,
+        )
+
+        last_stat = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics, self.hass, 1, stat_id, True, {"sum"}
+        )
+        if last_stat:
+            last_start = datetime.fromtimestamp(last_stat[stat_id][0]["start"], tz=timezone.utc)
+            fetch_from = last_start - timedelta(days=70)
+        else:
+            fetch_from = datetime.now() - timedelta(days=730)
+
+        data = await self.api.get_energy_data(location=location, start_datetime=fetch_from.replace(tzinfo=None), aggregation=Aggregation.MONTHLY)
+        periods = (data or {}).get("USAGE_PERIODS") or []
+        if not periods:
+            _LOGGER.debug("No billing periods returned for %s", location)
+            return
+
+        def _read_hour(end_ms: int) -> datetime:
+            end_local = datetime.fromtimestamp(end_ms / 1000.0, tz=timezone.utc).astimezone(tz)
+            return end_local.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+
+        reads = [(_read_hour(p["end"]), float(p["consumption"])) for p in periods]
+        reads.sort(key=lambda r: r[0])
+        first_time = reads[0][0]
+
+        base_sum = 0.0
+        if last_stat:
+            before = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass,
+                first_time - timedelta(days=800), first_time, {stat_id}, "hour", None, {"sum"},
+            )
+            rows = before.get(stat_id, [])
+            if rows:
+                base_sum = float(rows[-1].get("sum") or 0.0)
+
+        statistics = []
+        running = base_sum
+        seen = set()
+        for start, usage in reads:
+            if start in seen:
+                continue
+            seen.add(start)
+            running += usage
+            statistics.append(StatisticData(start=start, state=usage, sum=running))
+
+        _LOGGER.info("Adding %s billing-period statistics for %s", len(statistics), stat_id)
+        async_add_external_statistics(self.hass, metadata, statistics)
 
 
 class SmartHubEnergySensor(CoordinatorEntity, SensorEntity):

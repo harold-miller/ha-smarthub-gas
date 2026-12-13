@@ -4,6 +4,10 @@
 > locations (e.g. CoServ Gas). Gas locations get a `smarthub:smarthub_gas_sensor_<account>_<location>` external statistic in CCF
 > (usable as a gas source in the Energy dashboard) and a monthly gas sensor. The sensor's `response_info` attribute shows what SmartHub
 > returned (industry keys, units) for troubleshooting.
+>
+> Gas meters that SmartHub only reads monthly (no hourly/daily data, e.g. CoServ) also get
+> `smarthub:smarthub_gas_billing_<account>_<location>`: each billing period's usage recorded in the last hour of the period.
+> Use that one as the Energy dashboard gas source.
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
 [![Version](https://img.shields.io/github/v/release/gagata/ha-smarthub-energy-sensor)](https://github.com/gagata/ha-smarthub-energy-sensor/releases)

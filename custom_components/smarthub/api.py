@@ -218,7 +218,7 @@ class SmartHubAPI:
               "industry": industry,
               "industries_in_response": list(industry_data_map.keys()),
               "entries": [
-                {k: v for k, v in entry.items() if k != "series"}
+                {k: entry.get(k) for k in ("type", "industry", "timeFrame", "unitOfMeasure", "hasDaily", "hasHourly", "connectDate") if k in entry}
                 for entry in electric_data if isinstance(entry, dict)
               ][:4],
             }
@@ -247,8 +247,23 @@ class SmartHubAPI:
                         case _:
                           _LOGGER.warning("Unknown flow direction in meter: %s", meter)
 
+                    # Billing-period intervals (used for monthly-read meters such as many gas meters)
+                    intervals = entry.get("xToOrderedInterval", {}) or {}
                     series = entry.get("series", [])
                     for serie in series:
+                        if serie.get("name", "") == forward_series and intervals:
+                            periods = []
+                            for point in serie.get("data", []):
+                                iv = (intervals.get(str(point.get("x"))) or {}).get("interval") or {}
+                                if iv.get("start") is None or iv.get("end") is None:
+                                    continue
+                                periods.append({
+                                    "start": iv["start"],
+                                    "end": iv["end"],
+                                    "consumption": max(0, point.get("y") or 0),
+                                    "name": (intervals.get(str(point.get("x"))) or {}).get("orderedName"),
+                                })
+                            parsed_response["USAGE_PERIODS"] = sorted(periods, key=lambda p: p["end"])
                         if serie.get("name", "") == return_series:
                             usage_data = serie.get("data", [])
                             parsed_response["USAGE_RETURN"] = self.parse_usage_series(usage_data, ParseType.RETURN)

@@ -492,3 +492,45 @@ async def async_wait_recording_done(hass) -> None:
     await hass.async_block_till_done()
     await hass.async_add_executor_job(get_instance(hass).block_till_done)
     await hass.async_block_till_done()
+
+
+async def test_coordinator_gas_billing_periods(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_smarthub_api: AsyncMock,
+) -> None:
+    """Gas meters with only monthly reads get a billing-period statistic."""
+    from custom_components.smarthub.const import GAS_SERVICE
+    mock_smarthub_api.get_service_locations.return_value = [
+      SmartHubLocation(id="22222", service=GAS_SERVICE, description="gas", provider="p", industry="GAS")
+    ]
+    test_data = {"data": {"GAS": [{
+        "type": "USAGE", "hasDaily": False, "hasHourly": False,
+        "xToOrderedInterval": {
+            "1796083200000": {"interval": {"start": 1793858400000, "end": 1796623200000}},
+            "1793491200000": {"interval": {"start": 1791266400000, "end": 1793858400000}},
+        },
+        "meters": [{"seriesId": "M1", "flowDirection": "FORWARD"}],
+        "series": [{"name": "M1", "data": [{"x": 1793491200000, "y": 30}, {"x": 1796083200000, "y": 80}]}],
+    }]}}
+    mock_smarthub_api.get_energy_data.return_value = mock_smarthub_api.parse_usage(test_data, "GAS")
+
+    coordinator = SmartHubDataUpdateCoordinator(hass, api=mock_smarthub_api, update_interval=timedelta(minutes=720), config_entry=mock_config_entry)
+    await coordinator._async_update_data()
+    await async_wait_recording_done(hass)
+
+    sid = "smarthub:smarthub_gas_billing_123456_22222"
+    stats = await get_instance(hass).async_add_executor_job(
+        statistics_during_period, hass, dt_util.utc_from_timestamp(0), None, {sid}, "hour", None, {"state", "sum"},
+    )
+    assert [r["sum"] for r in stats[sid]] == [30.0, 110.0]
+    assert stats[sid][-1]["start"] == (1796623200000 / 1000) - 3600
+
+    # Second run must not double count
+    await coordinator._async_update_data()
+    await async_wait_recording_done(hass)
+    stats = await get_instance(hass).async_add_executor_job(
+        statistics_during_period, hass, dt_util.utc_from_timestamp(0), None, {sid}, "hour", None, {"state", "sum"},
+    )
+    assert [r["sum"] for r in stats[sid]] == [30.0, 110.0]

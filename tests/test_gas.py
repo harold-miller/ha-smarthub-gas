@@ -52,3 +52,21 @@ def test_parse_gas_usage(api_instance):
     assert [r["consumption"] for r in parsed["USAGE"]] == [1.5, 0.5]
     assert parsed["response_info"]["industries_in_response"] == ["GAS"]
     assert parsed["response_info"]["entries"][0]["unitOfMeasure"] == "CCF"
+
+
+def test_parse_gas_billing_periods(api_instance):
+    data = {"status": "COMPLETE", "data": {"GAS": [{
+        "type": "USAGE", "unitOfMeasure": "UNITS", "hasDaily": False, "hasHourly": False,
+        "baseUsageParameters": {"userId": "someone@example.com"},
+        "xToOrderedInterval": {
+            "1796083200000": {"interval": {"start": 1793858400000, "end": 1796623200000}, "orderedName": "Dec 2026"},
+            "1793491200000": {"interval": {"start": 1791266400000, "end": 1793858400000}, "orderedName": "Nov 2026"},
+        },
+        "meters": [{"seriesId": "M1", "flowDirection": "FORWARD"}],
+        "series": [{"name": "M1", "data": [{"x": 1793491200000, "y": 30}, {"x": 1796083200000, "y": 80}]}],
+    }]}}
+    parsed = api_instance.parse_usage(data, "GAS")
+    assert [(p["end"], p["consumption"]) for p in parsed["USAGE_PERIODS"]] == [(1793858400000, 30), (1796623200000, 80)]
+    info = parsed["response_info"]["entries"][0]
+    assert "baseUsageParameters" not in info
+    assert info["hasHourly"] is False
